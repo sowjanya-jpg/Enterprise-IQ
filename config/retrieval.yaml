@@ -1,0 +1,22 @@
+# Retrieval Configuration
+# EnterpriseIQ - Enterprise Document Intelligence Platform
+
+# Hybrid Search Weights
+hybrid:
+  dense_weight: 0.6
+  sparse_weight: 0.4
+
+# Reciprocal Rank Fusion
+rrf_k: 60
+
+# FAISS Index Configuration
+faiss:
+  index_type: IndexFlatIP
+  normalize_embeddings: true
+
+# Relevance Filtering
+min_relevance_score: 0.0
+
+# Feature Flags
+hybrid_search: true
+reranking_enabled: true

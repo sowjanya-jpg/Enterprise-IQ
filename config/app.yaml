@@ -1,0 +1,12 @@
+chunk_size: 800
+chunk_overlap: 100
+top_k_retrieval: 20
+top_n_rerank: 5
+min_rerank_score: 0.1
+upload_dir: "data/uploads"
+vector_store_dir: "data/vector_store"
+metadata_dir: "data/metadata"
+max_file_size_mb: 50
+allowed_extensions:
+  - ".pdf"
+log_level: "INFO"

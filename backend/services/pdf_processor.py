@@ -1,0 +1,187 @@
+"""
+backend/services/pdf_processor.py
+PDF text extraction using PyMuPDF (fitz).
+
+Provides:
+  - PDFExtractionError: raised on corrupted/scanned/password-protected PDFs
+  - PDFProcessor: page-level text extraction with cleaning and validation
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Dict, List
+
+import fitz  # PyMuPDF
+
+from backend.utils.logging import get_logger
+
+logger = get_logger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Custom exception
+# ---------------------------------------------------------------------------
+
+class PDFExtractionError(Exception):
+    """Raised when a PDF cannot be extracted due to corruption, encryption,
+    missing text (scanned), or other structural issues."""
+
+
+# ---------------------------------------------------------------------------
+# PDFProcessor
+# ---------------------------------------------------------------------------
+
+class PDFProcessor:
+    """Extract text from PDF files page-by-page using PyMuPDF."""
+
+    # Heuristic thresholds
+    NEAR_EMPTY_THRESHOLD = 50   # chars per page → log a warning
+    SCANNED_TOTAL_THRESHOLD = 100  # total chars for a multi-page doc → scanned
+
+    # ------------------------------------------------------------------ #
+    # Public interface                                                     #
+    # ------------------------------------------------------------------ #
+
+    def extract_pages(self, pdf_path: str) -> List[Dict]:
+        """
+        Open *pdf_path* and extract text from every page.
+
+        Returns
+        -------
+        List[Dict] with one entry per page::
+
+            {
+                "page_number": int,   # 1-based
+                "text":        str,   # cleaned text
+                "char_count":  int,   # len(text)
+            }
+
+        Raises
+        ------
+        PDFExtractionError
+            If the file is corrupted, password-protected, or appears to be a
+            purely scanned document (no extractable text).
+        """
+        path = Path(pdf_path)
+        if not path.exists():
+            raise PDFExtractionError(f"File not found: {pdf_path}")
+
+        # Open — catches corrupted / password-protected PDFs
+        doc = self._open_pdf(pdf_path)
+        try:
+            if doc.is_encrypted:
+                raise PDFExtractionError(
+                    f"PDF is password-protected and cannot be read: {pdf_path}"
+                )
+
+            pages: List[Dict] = []
+            for idx in range(len(doc)):
+                page = doc[idx]
+                raw_text = page.get_text("text")  # plain text extraction
+                cleaned = self._clean_text(raw_text)
+                char_count = len(cleaned)
+
+                if char_count < self.NEAR_EMPTY_THRESHOLD:
+                    logger.warning(
+                        "Near-empty page detected",
+                        pdf_path=pdf_path,
+                        page_number=idx + 1,
+                        char_count=char_count,
+                    )
+
+                pages.append(
+                    {
+                        "page_number": idx + 1,  # 1-based
+                        "text": cleaned,
+                        "char_count": char_count,
+                    }
+                )
+
+            # Scanned-PDF heuristic: multi-page doc with almost no text
+            if len(pages) > 1:
+                total_chars = sum(p["char_count"] for p in pages)
+                if total_chars < self.SCANNED_TOTAL_THRESHOLD:
+                    raise PDFExtractionError(
+                        f"PDF appears to be a scanned document with no extractable text "
+                        f"(total chars={total_chars}): {pdf_path}"
+                    )
+
+            logger.info(
+                "PDF extracted",
+                pdf_path=pdf_path,
+                page_count=len(pages),
+                total_chars=sum(p["char_count"] for p in pages),
+            )
+            return pages
+
+        finally:
+            doc.close()
+
+    def get_page_count(self, pdf_path: str) -> int:
+        """Return the number of pages in *pdf_path*."""
+        doc = self._open_pdf(pdf_path)
+        try:
+            return len(doc)
+        finally:
+            doc.close()
+
+    def validate_pdf(self, pdf_path: str) -> bool:
+        """
+        Return *True* if *pdf_path* is a valid, readable PDF file.
+
+        Returns *False* (instead of raising) for any validation failure so
+        callers can use it as a boolean guard.
+        """
+        try:
+            path = Path(pdf_path)
+            if not path.exists() or path.stat().st_size == 0:
+                return False
+            doc = self._open_pdf(pdf_path)
+            encrypted = doc.is_encrypted
+            doc.close()
+            return not encrypted
+        except PDFExtractionError:
+            return False
+
+    # ------------------------------------------------------------------ #
+    # Private helpers                                                      #
+    # ------------------------------------------------------------------ #
+
+    def _open_pdf(self, pdf_path: str) -> fitz.Document:
+        """
+        Open a PDF with fitz, translating fitz errors into PDFExtractionError.
+        """
+        try:
+            doc = fitz.open(pdf_path)
+            return doc
+        except fitz.FileDataError as exc:
+            raise PDFExtractionError(
+                f"Corrupted or invalid PDF file: {pdf_path} — {exc}"
+            ) from exc
+        except Exception as exc:
+            raise PDFExtractionError(
+                f"Failed to open PDF: {pdf_path} — {exc}"
+            ) from exc
+
+    @staticmethod
+    def _clean_text(text: str) -> str:
+        """
+        Clean raw page text:
+        - Remove form-feed characters (\\f)
+        - Normalise CRLF → LF
+        - Collapse runs of blank lines (> 2 consecutive newlines → 2)
+        - Strip trailing whitespace from each line
+        - Strip leading/trailing whitespace from the whole block
+        """
+        # Remove form-feed
+        text = text.replace("\f", "")
+        # Normalise CRLF
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        # Strip trailing whitespace and collapse runs of spaces per line
+        lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n")]
+        text = "\n".join(lines)
+        # Collapse more than two consecutive blank lines
+        text = re.sub(r"\n{3,}", "\n\n", text)
+        return text.strip()
