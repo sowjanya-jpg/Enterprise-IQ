@@ -6,7 +6,6 @@
 fastapi==0.115.5
 uvicorn[standard]==0.32.1
 pydantic==2.10.3
-pydantic-settings==2.6.1
 
 # Document Processing
 pymupdf==1.25.1
@@ -23,7 +22,6 @@ sentence-transformers==3.3.1
 
 # Scientific Computing
 numpy==1.26.4
-scipy==1.14.1
 
 # Configuration & Environment
 pyyaml==6.0.2
@@ -31,17 +29,13 @@ python-dotenv==1.0.1
 
 # File Handling
 python-multipart==0.0.20
-aiofiles==24.1.0
-pillow==11.0.0
 
 # Frontend
 streamlit==1.41.1
 
 # HTTP Client
 httpx==0.28.1
-
-# Token Counting
-tiktoken==0.8.0
+requests==2.32.3
 
 # Logging & Observability
 structlog==24.4.0

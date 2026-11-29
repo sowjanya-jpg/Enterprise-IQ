@@ -3,7 +3,12 @@ tests/test_api.py
 API integration tests using FastAPI TestClient.
 """
 
+import os
 from unittest.mock import MagicMock, patch
+
+# Skip heavy lifespan init (RAGPipeline + cross-encoder) during tests
+os.environ["TESTING"] = "1"
+
 import pytest
 from fastapi.testclient import TestClient
 

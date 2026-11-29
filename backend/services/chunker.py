@@ -19,6 +19,16 @@ logger = get_logger(__name__)
 # Ordered separator hierarchy for recursive splitting
 _SEPARATORS = ["\n\n", "\n", ". ", " ", ""]
 
+# LangChain's splitter is the primary implementation; the built-in recursive
+# splitter below is a dependency-free fallback with the same semantics.
+try:
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+    LANGCHAIN_SPLITTER_AVAILABLE = True
+except ImportError:  # pragma: no cover - depends on installed extras
+    RecursiveCharacterTextSplitter = None  # type: ignore[assignment]
+    LANGCHAIN_SPLITTER_AVAILABLE = False
+
 
 # ---------------------------------------------------------------------------
 # TextChunker
@@ -124,7 +134,10 @@ class TextChunker:
         List[Chunk] with char_start / char_end tracking original positions.
         """
         # Get raw text spans with original char positions
-        spans = self._recursive_split(text, _SEPARATORS)
+        if LANGCHAIN_SPLITTER_AVAILABLE:
+            spans = self._langchain_split(text)
+        else:
+            spans = self._recursive_split(text, _SEPARATORS)
 
         chunks: List[Chunk] = []
         doc_id = metadata.get("doc_id", "")
@@ -148,6 +161,24 @@ class TextChunker:
     # ------------------------------------------------------------------ #
     # Private helpers                                                      #
     # ------------------------------------------------------------------ #
+
+    def _langchain_split(self, text: str) -> List[tuple]:
+        """Split with LangChain's RecursiveCharacterTextSplitter.
+
+        ``add_start_index`` gives each piece's offset in the page text, which
+        keeps char_start / char_end accurate for citations.
+        """
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=self.chunk_size,
+            chunk_overlap=self.chunk_overlap,
+            separators=_SEPARATORS,
+            add_start_index=True,
+        )
+        spans: List[tuple] = []
+        for doc in splitter.create_documents([text]):
+            start = int(doc.metadata.get("start_index", 0))
+            spans.append((doc.page_content, start, start + len(doc.page_content)))
+        return spans if spans else [(text, 0, len(text))]
 
     def _recursive_split(
         self,

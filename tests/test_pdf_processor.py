@@ -85,3 +85,25 @@ def test_validate_pdf():
 
     Path(valid_pdf).unlink(missing_ok=True)
     Path(tmp_path).unlink(missing_ok=True)
+
+
+def test_strip_headers_footers_removes_running_header_and_page_numbers():
+    from backend.services.pdf_processor import PDFProcessor
+
+    pages = [
+        "ACME CORP | CONFIDENTIAL\nPage 1\nTitle of the handbook\nLeave policy text.",
+        "ACME CORP | CONFIDENTIAL\nPage 2\nSecurity policy text.\n2",
+        "ACME CORP | CONFIDENTIAL\nPage 3\nTravel policy text.",
+    ]
+    out = PDFProcessor()._strip_headers_footers(pages)
+
+    assert out[0] == "Title of the handbook\nLeave policy text."
+    assert out[1] == "Security policy text."
+    assert out[2] == "Travel policy text."
+
+
+def test_strip_headers_footers_keeps_single_page_content():
+    from backend.services.pdf_processor import PDFProcessor
+
+    out = PDFProcessor()._strip_headers_footers(["Only page\nBody text"])
+    assert out == ["Only page\nBody text"]

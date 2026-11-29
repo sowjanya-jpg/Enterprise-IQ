@@ -256,8 +256,13 @@ def call_api(method: str, endpoint: str, **kwargs) -> dict:
     Returns dict with keys: 'ok' (bool), 'data' (dict|list), 'error' (str).
     """
     url = f"{BACKEND_URL}{endpoint}"
+    # Use longer timeout for chat/upload (model loading + LLM generation on CPU)
+    if "/chat" in endpoint or "/upload" in endpoint:
+        timeout = httpx.Timeout(300.0, connect=10.0)
+    else:
+        timeout = httpx.Timeout(60.0, connect=10.0)
     try:
-        with httpx.Client(timeout=60.0) as client:
+        with httpx.Client(timeout=timeout) as client:
             response = getattr(client, method.lower())(url, **kwargs)
         if response.status_code in (200, 201, 204):
             try:
@@ -426,9 +431,14 @@ with st.sidebar:
 
     if st.button("📤 Upload Documents", use_container_width=True, disabled=not uploaded_files):
         if uploaded_files:
-            with st.spinner(f"Uploading {len(uploaded_files)} file(s)…"):
-                success_count = 0
-                for f in uploaded_files:
+            total = len(uploaded_files)
+            success_count = 0
+            with st.status(f"Indexing {total} document(s)…", expanded=True) as upload_status:
+                progress = st.progress(0.0)
+                for i, f in enumerate(uploaded_files, start=1):
+                    size_mb = f.size / (1024 * 1024)
+                    note = " (large file: this can take a few minutes)" if size_mb >= 10 else ""
+                    st.write(f"⏳ {i}/{total} · **{f.name}** · {size_mb:.1f} MB{note}")
                     result = call_api(
                         "post",
                         "/api/upload",
@@ -436,13 +446,25 @@ with st.sidebar:
                     )
                     if result["ok"]:
                         success_count += 1
+                        data = result.get("data") or {}
+                        st.write(
+                            f"✅ {f.name}: {data.get('page_count', '?')} pages, "
+                            f"{data.get('chunk_count', '?')} chunks indexed"
+                        )
                     else:
-                        st.error(f"❌ {f.name}: {result['error']}")
-            if success_count:
-                st.success(f"✅ Uploaded {success_count} document(s) successfully!")
+                        st.write(f"❌ {f.name}: {result['error']}")
+                    progress.progress(i / total)
+                failed = total - success_count
+                upload_status.update(
+                    label=f"Indexed {success_count}/{total} document(s)"
+                    + (f" · {failed} failed" if failed else ""),
+                    state="complete" if not failed else "error",
+                    expanded=bool(failed),
+                )
+            # No st.rerun(): the document list below renders after this and
+            # picks up the refreshed data, and the status panel stays visible.
             fetch_documents()
             fetch_status()
-            st.rerun()
 
     if st.button("🔄 Refresh Documents", use_container_width=True):
         fetch_documents()
@@ -457,7 +479,7 @@ with st.sidebar:
             filename = doc.get("filename", doc.get("name", "Unknown"))
             pages = doc.get("page_count", doc.get("pages", "?"))
             chunks = doc.get("chunk_count", doc.get("chunks", "?"))
-            uploaded_at = doc.get("uploaded_at", doc.get("created_at", ""))
+            uploaded_at = doc.get("upload_time", doc.get("uploaded_at", doc.get("created_at", "")))
             date_str = ""
             if uploaded_at:
                 try:
@@ -466,26 +488,29 @@ with st.sidebar:
                 except Exception:
                     date_str = uploaded_at[:10]
 
-            with st.container():
-                st.markdown(
-                    f"""
-                    <div class="doc-card">
-                        <div class="doc-name">📄 {filename}</div>
-                        <div class="doc-meta">
-                            {f"Pages: {pages}" if pages != "?" else ""}
-                            {f" · Chunks: {chunks}" if chunks != "?" else ""}
-                            {f" · {date_str}" if date_str else ""}
-                        </div>
-                    </div>
-                    """,
-                    unsafe_allow_html=True,
-                )
-                col_del, _ = st.columns([1, 2])
-                with col_del:
-                    btn_key = f"del_{doc_id}_{filename}"
-                    if st.button("🗑️ Delete", key=btn_key, use_container_width=True):
-                        st.session_state.pending_delete_id = doc_id
-                        st.rerun()
+            # Build meta line
+            meta_parts = []
+            if pages != "?":
+                meta_parts.append(f"Pages: {pages}")
+            if chunks != "?":
+                meta_parts.append(f"Chunks: {chunks}")
+            if date_str:
+                meta_parts.append(date_str)
+            meta_line = " · ".join(meta_parts)
+
+            st.markdown(
+                f'<div class="doc-card">'
+                f'<div class="doc-name">📄 {filename}</div>'
+                f'<div class="doc-meta">{meta_line}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+            col_del, _ = st.columns([1, 2])
+            with col_del:
+                btn_key = f"del_{doc_id}_{filename}"
+                if st.button("🗑️ Delete", key=btn_key, use_container_width=True):
+                    st.session_state.pending_delete_id = doc_id
+                    st.rerun()
 
         # Confirm delete dialog
         if st.session_state.pending_delete_id:
@@ -571,6 +596,19 @@ else:
         placeholder="All documents",
     )
     st.session_state.selected_doc_ids = [doc_options[n] for n in selected_names]
+
+    # ---- Answer mode ----
+    mode_label = st.radio(
+        "Mode",
+        options=["💬 Ask", "⚖️ Compare documents"],
+        horizontal=True,
+        help=(
+            "Compare mode pulls evidence from each selected document separately "
+            "and returns a side-by-side comparison. It needs at least two "
+            "documents (selected above, or all indexed documents if none are selected)."
+        ),
+    )
+    st.session_state.chat_mode = "compare" if mode_label.startswith("⚖️") else "qa"
 
     st.divider()
 
@@ -690,6 +728,7 @@ else:
             payload = {
                 "question": question,
                 "conversation_id": st.session_state.conversation_id,
+                "mode": st.session_state.get("chat_mode", "qa"),
             }
             if st.session_state.selected_doc_ids:
                 payload["doc_ids"] = st.session_state.selected_doc_ids

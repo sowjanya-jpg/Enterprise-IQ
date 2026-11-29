@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import os
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
 
@@ -114,11 +114,11 @@ class DocumentManager:
             try:
                 upload_time = datetime.fromisoformat(upload_time)
             except ValueError:
-                upload_time = datetime.utcnow()
+                upload_time = datetime.now(timezone.utc)
         return Document(
             doc_id=data["doc_id"],
             filename=data["filename"],
-            upload_time=upload_time or datetime.utcnow(),
+            upload_time=upload_time or datetime.now(timezone.utc),
             page_count=data.get("page_count", 0),
             chunk_count=data.get("chunk_count", 0),
             file_size_bytes=data.get("file_size_bytes", 0),

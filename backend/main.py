@@ -3,7 +3,10 @@ backend/main.py
 FastAPI application entry point for EnterpriseIQ.
 """
 
+import os
+import threading
 from contextlib import asynccontextmanager
+
 from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -19,9 +22,24 @@ from backend.utils.logging import get_logger
 logger = get_logger(__name__)
 
 
+def _prewarm_reranker(pipeline: RAGPipeline) -> None:
+    """Load the cross-encoder model in a background thread so startup isn't blocked."""
+    try:
+        logger.info("Pre-warming cross-encoder reranker model (background)...")
+        pipeline.reranker._load_model()
+        logger.info("Cross-encoder reranker pre-warmed successfully")
+    except Exception as exc:
+        logger.warning("Failed to pre-warm cross-encoder: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifecycle manager for the FastAPI application."""
+    # Skip heavy init during tests (TESTING env var set by test fixtures)
+    if os.environ.get("TESTING") == "1":
+        yield
+        return
+
     logger.info("Initializing EnterpriseIQ RAG Pipeline...")
     cfg = get_config()
     logger.info(
@@ -33,6 +51,11 @@ async def lifespan(app: FastAPI):
     # Instantiate RAG pipeline and attach to app state
     app.state.rag_pipeline = RAGPipeline()
     logger.info("EnterpriseIQ RAG Pipeline initialized successfully")
+
+    # Pre-warm cross-encoder in a background thread so the server starts accepting
+    # requests immediately while the model loads (~60-90s on CPU).
+    threading.Thread(target=_prewarm_reranker, args=(app.state.rag_pipeline,), daemon=True).start()
+
     yield
     logger.info("Shutting down EnterpriseIQ...")
 
